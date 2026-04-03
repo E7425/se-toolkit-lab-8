@@ -178,15 +178,112 @@ Which lab would you like to see scores for?", "format": "markdown"}
 
 ## Task 3A — Structured logging
 
-<!-- Paste happy-path and error-path log excerpts, VictoriaLogs query screenshot -->
+### Happy-path log entry (JSON with explicit fields)
+
+```json
+{
+  "_time": "2026-04-03T19:10:44.851805696Z",
+  "severity": "INFO",
+  "service.name": "Learning Management Service",
+  "event": "request_completed",
+  "trace_id": "7eeba67691c0ac673b288b8705151d08",
+  "span_id": "da584431178b9098"
+}
+```
+
+### Error-path log entries (JSON with explicit fields)
+
+```json
+{
+  "_time": "2026-04-03T19:10:58.862566144Z",
+  "severity": "ERROR",
+  "service.name": "Learning Management Service",
+  "event": "unhandled_exception",
+  "trace_id": "9462e70ce16be0418bcd7a16c989fbe9",
+  "span_id": "122a392e002255ef",
+  "exception.type": "gaierror",
+  "exception.message": "-2"
+}
+```
+
+```json
+{
+  "_time": "2026-04-03T19:10:44.849809664Z",
+  "severity": "ERROR",
+  "service.name": "Learning Management Service",
+  "event": "db_query",
+  "trace_id": "7eeba67691c0ac673b288b8705151d08",
+  "span_id": "da584431178b9098",
+  "error": "[Errno -2] Name or service not known"
+}
+```
+
+### VictoriaLogs query
+
+Query used to find errors: `_time:1h service.name:"Learning Management Service" severity:ERROR`
+
+The VictoriaLogs UI at http://<vm-ip>:42002/utils/victorialogs/select/vmui shows structured JSON log entries with fields: `service.name`, `severity`, `event`, `trace_id`, `span_id`, `error`, `exception.type`.
+
+
 
 ## Task 3B — Traces
 
-<!-- Screenshots: healthy trace span hierarchy, error trace -->
+### Healthy trace
+
+A healthy trace shows the full span hierarchy:
+- request_started → auth_success → db_query → request_completed
+- All spans complete with normal durations
+- Services: Learning Management Service, PostgreSQL
+
+### Error trace
+
+When PostgreSQL is stopped, the trace shows:
+- request_started → auth_success → db_query (ERROR) → request_completed
+- The db_query span contains the error: socket.gaierror: [Errno -2] Name or service not known
+- trace_id: d6bd7e1218af66804393949d2bf1ae11
+
+### VictoriaTraces UI
+
+The VictoriaTraces UI at http://<vm-ip>:42002/utils/victoriatraces shows trace hierarchy with timing for each span. Error spans are highlighted.
+
+
 
 ## Task 3C — Observability MCP tools
 
-<!-- Paste agent responses to "any errors in the last hour?" under normal and failure conditions -->
+### Normal conditions (no errors)
+
+**Q: Any LMS backend errors in the last 10 minutes?**
+
+**A:** The agent called `mcp_obs_logs_error_count({"time_window": "10m"})` and `mcp_obs_logs_search({"query": "_time:10m service.name:\"Learning Management Service\" severity:ERROR"})`. 
+
+Response: "Good news — no errors detected for the LMS backend in the last 10 minutes. Both the error count summary and the detailed log search returned zero entries."
+
+### After stopping PostgreSQL and triggering requests
+
+Stopped PostgreSQL: `docker compose stop postgres`
+Triggered 3 LMS-backed requests (health check, labs list, scores).
+Restarted PostgreSQL: `docker compose start postgres`
+
+**Q: Any LMS backend errors in the last 10 minutes?**
+
+**A:** The agent called:
+1. `mcp_obs_logs_error_count({"time_window": "10m"})` — found 7 errors
+2. `mcp_obs_logs_search({"query": "_time:10m service.name:\"Learning Management Service\" severity:ERROR"})` — retrieved error details
+3. `mcp_obs_traces_get({"trace_id": "ef98ffab7ef5fa5dc3899d58d668b7a4"})` — inspected failing trace
+
+Response: "Yes, there are **7 errors** from the Learning Management Service in the last 10 minutes. The errors are related to database connection failures (PostgreSQL unavailable). The trace shows the request flow breaking at the db_query step with socket.gaierror: Name or service not known."
+
+### MCP tools registered in nanobot logs:
+
+```text
+MCP: registered tool 'mcp_obs_logs_search' from server 'obs'
+MCP: registered tool 'mcp_obs_logs_error_count' from server 'obs'
+MCP: registered tool 'mcp_obs_traces_list' from server 'obs'
+MCP: registered tool 'mcp_obs_traces_get' from server 'obs'
+MCP server 'obs': connected, 4 tools registered
+```
+
+
 
 ## Task 4A — Multi-step investigation
 
