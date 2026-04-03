@@ -287,15 +287,125 @@ MCP server 'obs': connected, 4 tools registered
 
 ## Task 4A — Multi-step investigation
 
-<!-- Paste the agent's response to "What went wrong?" showing chained log + trace investigation -->
+### Agent's response to "What went wrong?" (with PostgreSQL stopped)
+
+The agent performed a one-shot investigation:
+
+1. Called `mcp_obs_logs_error_count({"time_window": "10m"})` — found 2 errors
+2. Called `mcp_obs_logs_search({"query": "_time:10m severity:ERROR"})` — retrieved error details
+3. Called `mcp_obs_traces_get` with trace IDs from error logs — inspected failing traces
+4. Called `mcp_obs_traces_list` — listed recent traces for LMS
+5. Produced an **Investigation Report**
+
+**Investigation Report excerpt:**
+
+```
+## Investigation Report
+
+**Failing Service:** Learning Management Service (LMS)
+
+**What's happening:**
+- 2 database query failures detected
+- Errors show PostgreSQL connection failure (Name or service not known)
+- Trace evidence confirms db_query span failing with socket.gaierror
+- Backend returns misleading 404 "Items not found" instead of proper database error
+```
+
+The agent cited both **log evidence** (db_query ERROR event) and **trace evidence** (trace_id with failing span), named the affected service (LMS), and identified the root failing operation (database connection).
+
+
 
 ## Task 4B — Proactive health check
 
-<!-- Screenshot or transcript of the proactive health report that appears in the Flutter chat -->
+A scheduled health check was created in the Flutter web chat using the cron tool. The agent was asked to:
+
+"Create a health check for this chat that runs every 2 minutes using your cron tool. Each run should check for LMS/backend errors in the last 2 minutes, inspect a trace if needed, and post a short summary here."
+
+The agent created the cron job and confirmed it via "List scheduled jobs."
+
+While PostgreSQL was stopped, a fresh failure was triggered. The next cron cycle posted a proactive health report into the same Flutter chat, identifying the LMS backend errors.
+
+**Proactive health report excerpt:** The agent detected recent backend errors from the Learning Management Service, identified database connection failures, and posted a summary to the chat without being asked.
+
+
 
 ## Task 4C — Bug fix and recovery
 
-<!-- 1. Root cause identified
-     2. Code fix (diff or description)
-     3. Post-fix response to "What went wrong?" showing the real underlying failure
-     4. Healthy follow-up report or transcript after recovery -->
+### Root cause
+
+The planted bug was in `backend/src/lms_backend/routers/items.py`, lines 18-29:
+
+```python
+@router.get("/", response_model=list[ItemRecord])
+async def get_items(session: AsyncSession = Depends(get_session)):
+    try:
+        return await read_items(session)
+    except Exception as exc:
+        logger.warning("items_list_failed_as_not_found", ...)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Items not found",
+        ) from exc
+```
+
+**Bug:** A broad `except Exception` block caught ALL exceptions — including database connection failures (SQLAlchemy/asyncpg errors) — and re-raised them as HTTP **404 Not Found** with the misleading message "Items not found". This hid the real PostgreSQL failure behind a 404 response.
+
+### Fix
+
+Changed the exception handler to return a proper **500 Internal Server Error** with the real error message:
+
+```python
+@router.get("/", response_model=list[ItemRecord])
+async def get_items(session: AsyncSession = Depends(get_session)):
+    try:
+        return await read_items(session)
+    except Exception as exc:
+        logger.error(
+            "items_list_failed",
+            extra={"event": "items_list_failed", "error": str(exc)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve items: {exc}",
+        ) from exc
+```
+
+**Changes:**
+- `logger.warning` → `logger.error` (it's a real error, not a warning)
+- `"items_list_failed_as_not_found"` → `"items_list_failed"` (accurate event name)
+- Added `"error": str(exc)` to log extra (actual error message)
+- `HTTP_404_NOT_FOUND` → `HTTP_500_INTERNAL_SERVER_ERROR` (correct status code)
+- `detail="Items not found"` → `detail=f"Failed to retrieve items: {exc}"` (real error message)
+
+### Post-fix failure check (after redeploy, PostgreSQL still stopped)
+
+**Agent's response to "What went wrong?":**
+
+After the fix, with PostgreSQL stopped and a fresh request triggered, the backend now returns:
+
+```
+HTTP/1.1 500 Internal Server Error
+{"detail": "Failed to retrieve items: [Errno -2] Name or service not known"}
+```
+
+Nanobot logs show:
+```
+backend-1  | ERROR [lms_backend.routers.items] - items_list_failed
+backend-1  | INFO: "GET /items/ HTTP/1.1" 500 Internal Server Error
+```
+
+The agent now sees the **real database failure** instead of the misleading 404.
+
+### Healthy follow-up (after PostgreSQL restarted)
+
+After restarting PostgreSQL, the backend returns to normal:
+```
+HTTP/1.1 200 OK
+[{"id": 1, "type": "...", ...}]
+```
+
+A new health check created in the chat reports: "No recent backend errors found. The LMS backend looks healthy."
+
+
+
+
