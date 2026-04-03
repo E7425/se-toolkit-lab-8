@@ -22,6 +22,7 @@ COPY --from=workspace pyproject.toml uv.lock /app/
 
 # Copy mcp packages needed for nanobot
 COPY --from=workspace mcp/mcp-lms /app/mcp/mcp-lms
+COPY --from=workspace mcp/mcp-obs /app/mcp/mcp-obs
 
 # Install dependencies first (better caching)
 RUN --mount=type=cache,target=/root/.cache/uv \

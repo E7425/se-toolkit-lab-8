@@ -74,6 +74,14 @@ def main():
         if mcp_webchat_ui_relay_token:
             mcp_servers["webchat"]["env"]["NANOBOT_WEBCHAT_UI_RELAY_TOKEN"] = mcp_webchat_ui_relay_token
 
+    # Add mcp_obs MCP server for observability (VictoriaLogs and VictoriaTraces)
+    mcp_servers = config.setdefault("tools", {}).setdefault("mcpServers", {})
+    mcp_servers["obs"] = {
+        "command": "python",
+        "args": ["-m", "mcp_obs"],
+        "env": {}
+    }
+
     # Write resolved config to a writable location
     resolved_path = "/tmp/config.resolved.json"
     with open(resolved_path, "w") as f:
